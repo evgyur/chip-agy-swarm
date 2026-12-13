@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Keep the popup key local to this session. Leave existing tmux servers alone.
+set -eu
+source_name=${1:-}
+case "$source_name" in
+  codex) app=codex ;;
+  prime) app=${SWARM_PRIME_BIN:-prime-local} ;;
+  *) echo 'Usage: swarm codex|prime [arguments…]   Alt+B opens Swarm Board' >&2; exit 2 ;;
+esac
+shift
+socket="swarm-$source_name-$$"
+board="$(dirname "$(realpath "$0")")/swarm-board"
+unset TMUX TMUX_PANE CODEX_THREAD_ID PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID
+printf -v popup '%q %s' "$board" "$source_name"
+exec tmux -L "$socket" -f "$(dirname "$board")/tmux.conf" new-session -s swarm -- "$app" "$@" \; \
+  bind-key -n M-b display-popup -E -w 96% -h 94% -T ' Swarm · Esc back ' "$popup"

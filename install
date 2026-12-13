@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$(realpath "$0")")"
+mkdir -p "$HOME/.local/bin"
+for name in swarm swarm-board; do
+  dest="$HOME/.local/bin/$name"
+  if [[ ! "$dest" -ef "$name" ]]; then ln -sT "$PWD/$name" "$dest"; fi
+done
