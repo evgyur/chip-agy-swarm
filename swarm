@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Keep the popup key local to this session. Leave existing tmux servers alone.
 set -eu
+if [[ ${1:-} == show ]]; then
+  [[ ${SWARM_SOCKET:-} =~ ^swarm-(codex|prime)-[0-9]+$ ]] || { echo "Start the chat with swarm codex or swarm prime first." >&2; exit 1; }
+  runtime=${BASH_REMATCH[1]}
+  sid=${CODEX_THREAD_ID:-}
+  if [[ $runtime == prime ]]; then sid=${PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID:-}; fi
+  [[ $sid =~ ^[[:alnum:]_-]*$ ]] || exit 2
+  board="$(dirname "$(realpath "$0")")/swarm-board"
+  printf -v popup '%q %s %s --attached' "$board" "$runtime" "$sid"
+  tmux -L "$SWARM_SOCKET" display-popup -E -w 100% -h 100% -B "$popup" </dev/null >/dev/null 2>&1 &
+  exit 0
+fi
 source_name=${1:-}
 case "$source_name" in
   codex) app=codex ;;
@@ -9,8 +20,9 @@ case "$source_name" in
 esac
 shift
 socket="swarm-$source_name-$$"
+export SWARM_SOCKET="$socket"
 board="$(dirname "$(realpath "$0")")/swarm-board"
 unset TMUX TMUX_PANE CODEX_THREAD_ID PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID
-printf -v popup '%q %s' "$board" "$source_name"
+printf -v popup '%q %s --attached' "$board" "$source_name"
 exec tmux -L "$socket" -f "$(dirname "$board")/tmux.conf" new-session -s swarm -- "$app" "$@" \; \
-  bind-key -n M-b display-popup -E -w 96% -h 94% -T ' Swarm · Esc back ' "$popup"
+  bind-key -n M-b display-popup -E -w 100% -h 100% -B "$popup"

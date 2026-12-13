@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -34,7 +35,9 @@ def _events(path, child):
                 event = json.loads(line)
             except ValueError:
                 continue
-            item = event.get("payload", {})
+            if not isinstance(event, dict) or not isinstance(event.get("payload"), dict):
+                continue
+            item = event["payload"]
             kind = item.get("type")
             when = event.get("timestamp")
             if event["type"] == "event_msg":
@@ -95,7 +98,10 @@ def read(session_id=None):
             agent = "/root" if uid == session_id else agent or "/root/" + uid[:12]
             data = _events(path, agent if uid != session_id else None)
             name = agent.rsplit("/", 1)[-1]
-            members[agent] = dict(id=uid, name=name, model=model or "", status=data["status"],
+            status = data["status"]
+            if status == "working" and time.time() - path.stat().st_mtime > 300:
+                status = "idle"
+            members[agent] = dict(id=uid, name=name, model=model or "", status=status,
                                   steps=data["steps"], posts=data["posts"].copy())
             inbox.extend((ts, sender, name, text) for ts, sender, text in data["inbox"])
     if "/root" not in members:
@@ -117,3 +123,11 @@ def recent():
             "ORDER BY updated_at_ms DESC LIMIT 50")]
     finally:
         conn.close()
+
+
+def resolve(files):
+    with closing(sqlite3.connect((HOME / "state_5.sqlite").as_uri()+"?mode=ro", uri=True)) as db:
+        roots = [uid for uid, path in db.execute(
+            "SELECT id,rollout_path FROM threads WHERE archived=0 AND source NOT LIKE '%subagent%'"
+        ) if path in files]
+    return roots[0] if len(roots) == 1 else None

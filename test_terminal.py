@@ -21,14 +21,17 @@ class Popup(unittest.TestCase):
             db.execute("CREATE TABLE threads(id,rollout_path,agent_path,model,source,archived,updated_at_ms,created_at_ms)")
             db.execute("INSERT INTO threads VALUES ('demo', ?, '/root', 'test', 'cli', 0, 1, 1)",
                        (str(sessions / "demo.jsonl"),))
+            (sessions / "other.jsonl").write_text('{}\n')
+            db.execute("INSERT INTO threads VALUES ('other', ?, '/root', 'test', 'cli', 0, 2, 2)",
+                       (str(sessions / "other.jsonl"),))
             db.commit()
             db.close()
             stub = Path(tmp) / app
-            stub.write_text('#!/bin/sh\necho CHAT_READY\nread line\n')
+            stub.write_text('#!/bin/sh\nexec 3<"$CODEX_HOME/sessions/demo.jsonl"\necho CHAT_READY\nread line\n"$SHOW_CMD" show\nread line\necho CHAT_CLOSED\n')
             stub.chmod(0o700)
             pid, fd = pty.fork()
             if pid == 0:
-                os.environ.update(CODEX_HOME=tmp, PRIME_AGENT_CODING_AGENT_DIR=tmp,
+                os.environ.update(SHOW_CMD=str(HERE/"swarm"), SWARM_PRIME_BIN=str(stub), CODEX_HOME=tmp, PRIME_AGENT_CODING_AGENT_DIR=tmp,
                                   PATH=tmp+":"+os.environ["PATH"], TERM="xterm-256color")
                 os.execv(HERE/"swarm", ["swarm", source])
             def expect(word):
@@ -42,16 +45,23 @@ class Popup(unittest.TestCase):
                             break
                         if word in data:
                             return
-                self.fail(f"Missing {word!r} in {len(data)} terminal bytes")
+                self.fail(f"Missing {word!r} in {len(data)} terminal bytes {data[-700:]!r}")
             try:
                 expect(b"CHAT_READY")
                 os.write(fd,b"\x1bb")
-                expect(source.upper().encode())
+                expect(b"demo")
                 os.write(fd,b"3")
                 expect("◆".encode())
                 os.write(fd,b"\x1b")
+                expect(b"Roster")
+                os.write(fd,b"\x1b")
                 expect(b"CHAT_READY")
                 os.write(fd,b"\r")
+                expect(b"demo")
+                os.write(fd,b"\x1b")
+                expect(b"CHAT_READY")
+                os.write(fd,b"\r")
+                expect(b"CHAT_CLOSED")
             finally:
                 os.close(fd)
                 os.waitpid(pid,0)

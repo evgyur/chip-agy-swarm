@@ -1,189 +1,53 @@
 #!/usr/bin/env python3
-"""Read-only, terminal-native Swarm Board for Codex and Prime Local."""
+"""Open one runtime's swarm board."""
 import argparse
-import curses as c
-from datetime import datetime
+import curses
 import os
-import re
+from pathlib import Path
 import sqlite3
-import textwrap
-import time
-import unicodedata
+import subprocess
 
-from adapters import codex, prime
-
-SOURCES = {"codex": codex, "prime": prime}
-COLORS = (c.COLOR_CYAN, c.COLOR_GREEN, c.COLOR_YELLOW, c.COLOR_RED, c.COLOR_WHITE)
-STATUS = {"working": ("● active", 2), "idle": ("○ idle", 3),
-          "done": ("✓ done", 1), "failed": ("× failed", 4)}
+from terminal_board import Board
 
 
-def clean(text):
-    return "".join(ch if ch.isprintable() else " " for ch in str(text))
-
-
-def clock(stamp):
-    try:
-        return datetime.fromisoformat(stamp).astimezone().strftime("%H:%M:%S")
-    except ValueError:
-        return "--:--:--"
-
-
-def board(screen, source, sid):
-    c.curs_set(0)
-    c.set_escdelay(30)
-    screen.timeout(500)
-    if c.has_colors():
-        c.use_default_colors()
-        for i, fg in enumerate(COLORS, 1):
-            c.init_pair(i, fg, -1)
-
-    def put(y, x, text, col=0, style=0, limit=None):
-        if not (0 <= y < h and 0 <= x < w - 1):
-            return
-        space = min(limit or w, w - x - 1)
-        out = []
-        for ch in clean(text):
-            space -= 2 if unicodedata.east_asian_width(ch) in "WF" else 1
-            if space < 0:
-                break
-            out.append(ch)
-        screen.addstr(y, x, "".join(out), style | (c.color_pair(col) if c.has_colors() else 0))
-
-    pinned = {source: sid}
-    tab = selected = scroll = 0
-    focus = None
-    options = []
-    cursor = 0
-    members = []
-    refresh = 0
-    while True:
-        now = time.monotonic()
-        if now >= refresh:
-            try:
-                sid, members = SOURCES[source].read(pinned.get(source))
-                pinned[source] = sid
-                error = ""
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                members, error = [], str(exc)
-            refresh = now + 2
-        h, w = screen.getmaxyx()
-        screen.erase()
-        active = sum(m["status"] == "working" for m in members)
-        put(0, 1, f" SWARM  /  {source.upper()} ", 1, c.A_REVERSE | c.A_BOLD)
-        put(0, 21, f"{active} active · {len(members)} total", 2 if active else 1)
-        if w > 84:
-            put(0, w - 39, pinned.get(source) or "latest", 0, c.A_DIM)
-        for i, name in enumerate(("Agents", "Feed", "Graph")):
-            put(2, 1 + i * 13, f" {i+1} {name} ", 1 if tab == i else 0,
-                c.A_REVERSE if tab == i else 0)
-        if focus:
-            put(2, 41, "@"+focus, 3)
-        put(3, 1, "─" * w, 1, c.A_DIM)
-        height = max(1, h - 6)
-        selected = min(selected, max(0, len(members)-1))
-        if options:
-            put(2, 1, " Choose session · newest first · Enter select · Esc cancel ", 3, c.A_REVERSE)
-            start = max(0, cursor-height+1)
-            for i, uid in enumerate(options[start:start+height], start):
-                put(4+i-start, 2, ("● " if uid == pinned.get(source) else "  ")+uid,
-                    1, c.A_REVERSE if cursor == i else 0)
-        elif error:
-            put(5, 2, error, 4)
-        elif tab == 1:
-            events = sorted((ts, m["name"], msg) for m in members
-                            for ts, msg in m["posts"] if not focus or m["name"] == focus)
-            lines = []
-            for ts, name, msg in events:
-                lines.append((f"{clock(ts)}  {name}", 1))
-                for line in msg.splitlines():
-                    lines.extend(("  "+s, 0) for s in textwrap.wrap(clean(line), max(8, w-6)))
-                lines.append(("", 0))
-            scroll = min(scroll, max(0, len(lines)-height))
-            end = len(lines)-scroll
-            if not lines:
-                put(5, 2, "Waiting for messages…", 3)
-            for i, (line, color) in enumerate(lines[max(0,end-height):end]):
-                put(4+i, 1, line, color, c.A_BOLD if color else 0)
-        else:
-            stride = 2 if h >= 12 else 1
-            count = max(1, height//stride)
-            start = max(0, selected-count+1)
-            for i, m in enumerate(members[start:start+count], start):
-                y = 4+(i-start)*stride
-                label, color = STATUS[m["status"]]
-                prefix = "  "
-                if tab == 2:
-                    prefix = "◆ " if not i else ("└── " if i == len(members)-1 else "├── ")
-                name = m["name"]
-                put(y, 1, prefix+name+" ", 1, c.A_REVERSE if i == selected else c.A_BOLD, 23)
-                put(y, 25, label, color)
-                put(y, 36, m["model"], 0, c.A_DIM, 23)
-                put(y, 60, f'{m["steps"]} steps   {len(m["posts"])} posts', 1)
-                if stride == 2:
-                    posts = m["posts"]
-                    if tab == 2:
-                        targets = [n["name"] for n in members if n != m]
-                        links = [(t, sum(bool(re.search("@"+re.escape(t)+r"(?![\w-])", msg))
-                                         for _, msg in posts)) for t in targets]
-                        note = "  ".join(f"→ {t} ×{v}" for t,v in links if v) or "No mentions"
-                        note = ("│    " if i < len(members)-1 else "     ") + note
-                    else:
-                        note = clock(posts[-1][0])+"  "+posts[-1][1] if posts else "Waiting for messages…"
-                    put(y+1, 1, note, 0, c.A_DIM)
-        put(h-2, 1, "─"*w, 1, c.A_DIM)
-        put(h-1, 1, "Tab view  ↑↓ move  Enter feed  a all  s sessions  c Codex  p Prime  q exit", 1)
-        screen.refresh()
-        k = screen.getch()
-        if k == ord("q"):
-            break
-        if options:
-            if k in (c.KEY_UP, ord("k"), c.KEY_DOWN, ord("j")):
-                cursor = min(len(options)-1,max(0,cursor+(-1 if k in (c.KEY_UP,ord("k")) else 1)))
-            elif k in (10,13,27):
-                if k != 27:
-                    pinned[source] = options[cursor]
-                    selected = scroll = refresh = 0
-                    focus = None
-                options = []
+def attached(adapter, pid):
+    """Match only session files held by this launcher, never another CLI."""
+    files = set()
+    for fd in Path(f"/proc/{pid}/fd").glob("*"):
+        try:
+            path = fd.readlink()
+        except OSError:
             continue
-        if k == 27:
-            if tab == 1 and focus:
-                tab, focus = 0, None
-            else:
-                break
-        elif k in (ord("c"), ord("p")):
-            source = "codex" if k == ord("c") else "prime"
-            selected = scroll = refresh = 0
-            focus = None
-        elif k == ord("s"):
-            try:
-                options, cursor = SOURCES[source].recent(), 0
-            except (sqlite3.Error, OSError):
-                pass
-        elif k in (9,49,50,51):
-            tab = (tab+1)%3 if k == 9 else k-49
-            focus, scroll = None, 0
-        elif k in (10,13) and members and tab != 1:
-            focus, tab, scroll = members[selected]["name"], 1, 0
-        elif k == ord("a"):
-            focus, tab, scroll = None, 1, 0
-        elif k in (c.KEY_UP, ord("k"), c.KEY_PPAGE, c.KEY_DOWN, ord("j"), c.KEY_NPAGE):
-            delta = -1 if k in (c.KEY_UP,ord("k"),c.KEY_PPAGE) else 1
-            if tab == 1:
-                scroll = max(0, scroll-delta*(height if k in (c.KEY_PPAGE,c.KEY_NPAGE) else 1))
-            else:
-                selected = max(0, selected+delta)
+        if path.suffix == ".jsonl":
+            files.add(str(path))
+    return adapter.resolve(files)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runtime", choices=("codex", "prime"))
+    parser.add_argument("session", nargs="?")
+    parser.add_argument("--attached", action="store_true")
+    args = parser.parse_args()
+    if args.runtime == "codex":
+        from adapters import codex as adapter
+        key = "CODEX_THREAD_ID"
+    else:
+        from adapters import prime as adapter
+        key = "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"
+    sid = args.session or os.getenv(key)
+    if not sid and args.attached:
+        try:
+            pid = subprocess.check_output(["tmux", "display-message", "-p", "-t", "swarm:", "#{pane_pid}"], text=True)
+            sid = attached(adapter, int(pid))
+        except (sqlite3.Error, OSError, subprocess.SubprocessError, ValueError):
+            pass
+    ui = Board(adapter, args.runtime, sid, bool(args.attached and not sid))
+    curses.wrapper(ui.run)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", choices=SOURCES, nargs="?", default="codex")
-    parser.add_argument("session", nargs="?")
-    args = parser.parse_args()
-    sid = args.session or (os.getenv("CODEX_THREAD_ID") if args.source == "codex" else
-                           os.getenv("PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"))
     try:
-        c.wrapper(board, args.source, sid)
+        main()
     except KeyboardInterrupt:
         pass

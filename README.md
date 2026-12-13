@@ -1,50 +1,70 @@
 # chip-agy-swarm
 
-A terminal swarm monitor inspired by AGY. Independent Python implementation with
-read-only adapters for Codex and Prime Local. No AGY installation required.
+A read-only terminal board for direct workers in Codex and Prime Local.
+Inspired by AGY Swarm. Uses Python 3.11+ with curses, Linux, Bash, tmux 3.3+
+and a UTF-8 terminal. No AGY installation, network service or GUI required.
 
 ```sh
 git clone https://github.com/evgyur/chip-agy-swarm.git
 cd chip-agy-swarm
 ./install
-swarm codex  # or swarm prime
 ```
 
-Run `./install` from this directory. Requires Python 3.11+ with curses, tmux 3.3+ and
-a UTF-8 terminal. The optional launchers `swarm codex` and `swarm prime` start
-the original CLI in a dedicated tmux server. Alt+B opens the board over the chat.
-Prime Local keeps Alt+S for its own native panel. No browser or network service.
+Keep this checkout and include `~/.local/bin` in PATH. The installer creates
+symlinks and preserves existing commands.
 
-For an existing chat run `swarm-board codex` or `swarm-board prime` in another
-terminal. Pass a root session ID as the next argument to pin it. Without an ID,
-the board uses the runtime session environment variable if present, otherwise
-the most recently updated root on opening. With concurrent chats press s to
-select from the last 50 local roots. The popup reselects on each open.
+## Open in the chat terminal
 
-1 shows direct agents. Enter opens the selected sender's feed, a shows all,
-2 shows the feed and 3 shows the coordination tree with mention counts.
-Use arrows or j/k to navigate, PgUp/PgDn to scroll, c/p to switch runtime,
-q to close. Esc dismisses a selection or closes the board.
+| Runtime | Start a chat | Monitor an existing chat from a shell |
+| --- | --- | --- |
+| [Codex](adapters/codex.py) | `swarm codex` | `swarm-board codex [root-id]` |
+| [Prime Local](adapters/prime.py) | `swarm prime` | `swarm-board prime [root-id]` |
 
-The read-only adapters use local Codex state_5.sqlite and rollout events and
-Prime Local session files and inboxes. They omit reasoning and tool payloads.
-Encrypted messages may show only routing. Activity is inferred from recorded
-events, not process health. The graph counts explicit @mentions, not deliveries.
+**Alt+B** opens the board full-screen in the same tmux client. **Esc** returns
+to the chat. The launcher forwards CLI arguments, including resume arguments.
+In the launched session an agent with local tmux access can run `swarm show`
+to open the same view. Prime's Alt+S remains its own native panel.
+This is a tmux overlay. It cannot attach to a chat started outside the launcher.
 
-## Adapters
+Each invocation loads one adapter. The popup uses the runtime session ID
+if supplied or checks the launcher process's open session files. Ambiguous
+matches prompt for a session. Standalone mode defaults to the latest root.
+The session picker shows the most recent 50 roots in the selected runtime.
 
-- [Codex](adapters/codex.py) reads `CODEX_HOME` (default `~/.codex`).
-- [Prime](adapters/prime.py) reads `PRIME_AGENT_CODING_AGENT_DIR` (default
-  `~/.local/share/prime-local/agent`). Set `SWARM_PRIME_BIN` to change the
-  launcher from `prime-local` to another compatible executable.
+## Screens and controls
 
-Both adapters expose `recent()` and `read(session_id=None)`. The board refreshes
-every two seconds. It monitors agents started by the host CLI. It cannot
-send messages or start workers. Local log formats can change between releases.
+The board combines Overview, Roster, Posts and Message. Tall terminals show
+the pixel bee. Small windows collapse to the focused pane. Overview counts
+worker completions. A worker can handle several tasks.
 
-The installer creates symlinks in `~/.local/bin`. Keep the checkout in place
-and add that directory to PATH. Existing commands are preserved. For a direct
-launch use `./swarm-board codex` or `./swarm-board prime`.
+| Key | Action |
+| --- | --- |
+| Tab / Shift+Tab | Cycle through visible panes |
+| z | Zoom the focused pane or return to the board |
+| ↑ ↓, j k, PgUp PgDn, Home End | Move through the roster, posts or message |
+| ← → | Step between posts |
+| Enter / Space | Toggle the message pane / expand post previews |
+| `p` · `/` · `a` | Select a sender / search / clear filters |
+| o | Inspect the selected member and their post history |
+| f | Follow new posts or hold the current post |
+| 0 1 2 / 3 | Focus Overview, Roster, Posts / open the mention graph |
+| s / ? | Choose a session / show shortcuts |
+| Esc / q | Back / close the board |
 
-Run `python3 -m unittest -v` on Linux with tmux installed. Tests use synthetic
-sessions and temporary CLI stubs.
+## Data and boundaries
+
+Codex uses `CODEX_HOME` (default `~/.codex`), state_5.sqlite and rollouts.
+Prime uses `PRIME_AGENT_CODING_AGENT_DIR` (default `~/.local/share/prime-local/agent`),
+session files and inboxes. Set `SWARM_PRIME_BIN` to change the Prime executable
+from `prime-local`. Each adapter exposes read, recent and resolve.
+
+The board reads local public assistant messages and routed events every two
+seconds. It omits reasoning and tool payloads. Encrypted messages can show
+routing only. Status comes from events, with five minutes of inactivity
+treated as idle during unfinished turns. Graph counts explicit mentions.
+The AGY narrator, conversation switching, channels and remote controls require
+host APIs. Here member details open local history. No agent is started by
+the viewer. The host CLI handles delegation.
+
+Run `python3 -m unittest -v` for layout, navigation and popup tests using
+synthetic sessions and temporary CLI stubs.

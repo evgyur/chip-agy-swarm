@@ -68,18 +68,39 @@ def read(session_id=None):
     artifacts = BASE / "session-artifacts" / session_id
     members = {session_id: _member(root, "root")}
     inboxes = [(artifacts / "inbox.jsonl", "root")]
+    terminal = {}
     for path in sorted(artifacts.glob("sub-*/*.jsonl")):
         header = next(_rows(path), {})
         if header.get("type") != "session" or header.get("id") != path.stem:
             continue
         child = _member(path, path.parent.name)
         members[path.stem] = child
+        terminal[path.stem] = path.stat().st_mtime * 1000
         inboxes.append((artifacts / "session-artifacts" / path.stem / "inbox.jsonl", child["name"]))
     for inbox, target in inboxes:
         for row in _rows(inbox):
-            if row.get("kind") != "message" or row.get("class") != "agent-message":
+            if row.get("kind") != "message":
                 continue
-            sender = members.get(row.get("meta", {}).get("from", {}).get("sessionId"))
+            if target == "root" and row.get("class") in ("child-exited","child-failed"):
+                meta = row.get("meta") or {}
+                if not isinstance(meta, dict):
+                    continue
+                names = [uid for uid in terminal if members[uid]["name"] in
+                         (row.get("sender"), meta.get("sessionName"))]
+                uid = meta.get("childId")
+                if uid not in terminal and len(names) == 1:
+                    uid = names[0]
+                at = row.get("arrivedAtMs")
+                if uid in terminal and isinstance(at,(int,float)) and at >= terminal[uid]:
+                    terminal[uid] = at
+                    members[uid]["status"] = "failed" if row["class"]=="child-failed" else "done"
+                continue
+            if row.get("class") != "agent-message":
+                continue
+            meta = row.get("meta")
+            if not isinstance(meta, dict) or not isinstance(meta.get("from"), dict):
+                continue
+            sender = members.get(meta["from"].get("sessionId"))
             if sender and row.get("text") and row.get("arrivedAtMs"):
                 stamp = datetime.fromtimestamp(row["arrivedAtMs"] / 1000, timezone.utc)
                 sender["posts"].append((stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
@@ -92,3 +113,8 @@ def read(session_id=None):
 def recent():
     paths = (BASE / "sessions").glob("*.jsonl")
     return [p.stem for p in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)[:50]]
+
+
+def resolve(files):
+    roots = [Path(p).stem for p in files if Path(p).parent == BASE / "sessions"]
+    return roots[0] if len(roots) == 1 else None
